@@ -1,0 +1,22 @@
+name: build
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  nds:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: get libmad
+        run: |
+          curl -fL https://downloads.sourceforge.net/project/mad/libmad/0.15.1b/libmad-0.15.1b.tar.gz | tar xz
+          mkdir mad
+          cp libmad-0.15.1b/*.h libmad-0.15.1b/*.dat mad/
+          rm mad/mad.h
+          for f in bit fixed frame huffman layer12 layer3 stream synth timer; do
+            cp libmad-0.15.1b/$f.c mad/$f.arm.c
+          done
+      - run: docker run --rm -v "$PWD:/w" -w /w skylyrac/blocksds:slim-latest make BLOCKSDS=/opt/wonderful/thirdparty/blocksds/core
+      - run: gh release create "v0.3.${{ github.run_number }}" boot.nds --target "${{ github.sha }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
