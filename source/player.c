@@ -1,3 +1,4 @@
+
 #include <nds.h>
 #include <maxmod9.h>
 #include <stdio.h>
@@ -6,7 +7,7 @@
 #include "frame.h"
 #include "synth.h"
 #include "player.h"
-
+ 
 #define INSIZE 8192
 static struct mad_stream st;
 static struct mad_frame fr;
@@ -15,7 +16,7 @@ static unsigned char in[INSIZE + MAD_BUFFER_GUARD];
 static FILE *mp3;
 static int state, pos, eof, rate;
 static unsigned long total;
-
+ 
 static int decode(void) {
     for (;;) {
         if (!st.buffer || st.error == MAD_ERROR_BUFLEN) {
@@ -41,12 +42,12 @@ static int decode(void) {
         return 1;
     }
 }
-
+ 
 static s16 clip(mad_fixed_t v) {
     v >>= MAD_F_FRACBITS - 15;
     return v > 32767 ? 32767 : v < -32768 ? -32768 : v;
 }
-
+ 
 static mm_word fill(mm_word len, mm_addr dest, mm_stream_formats format) {
     s16 *out = dest;
     for (mm_word i = 0; i < len; i++) {
@@ -59,13 +60,13 @@ static mm_word fill(mm_word len, mm_addr dest, mm_stream_formats format) {
     }
     return len;
 }
-
+ 
 void pl_init(void) {
     mm_ds_system sys = {0};
     sys.fifo_channel = FIFO_MAXMOD;
     mmInit(&sys);
 }
-
+ 
 void pl_stop(void) {
     if (!mp3) return;
     mmStreamClose();
@@ -75,7 +76,7 @@ void pl_stop(void) {
     mp3 = NULL;
     state = 0;
 }
-
+ 
 int pl_play(const char *path) {
     pl_stop();
     mp3 = fopen(path, "rb");
@@ -109,8 +110,9 @@ int pl_play(const char *path) {
     mmStreamOpen(&s);
     return 1;
 }
-
+ 
 void pl_pause(void) { if (state == 1) state = 2; else if (state == 2) state = 1; }
 void pl_update(void) { if (mp3) mmStreamUpdate(); }
 int pl_state(void) { return state; }
 int pl_seconds(void) { return rate ? total / rate : 0; }
+ 
