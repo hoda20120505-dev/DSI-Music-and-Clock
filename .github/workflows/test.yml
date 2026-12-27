@@ -3,25 +3,23 @@ on: workflow_dispatch
 permissions:
   contents: write
 jobs:
-  hello:
+  arm7:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          mkdir source
-          cat > source/main.c <<'EOF'
-          #include <nds.h>
-          #include <stdio.h>
-          int main(void) {
-              consoleDemoInit();
-              printf("Hello DSi\n");
-              while (1) swiWaitForVBlank();
-          }
+          cat > build.sh <<'EOF'
+          set -e
+          B=/opt/wonderful/thirdparty/blocksds/core
+          for n in wifi:arm7_dswifi both:arm7_dswifi_maxmod; do
+            name=${n%:*}
+            core=${n#*:}
+            mkdir -p $name/source
+            printf '#include <nds.h>\n#include <stdio.h>\nint main(void){consoleDemoInit();printf("OK %s\\n");while(1)swiWaitForVBlank();}\n' $name > $name/source/main.c
+            printf 'NAME := %s\nARM7ELF := $(BLOCKSDS)/sys/arm7/main_core/%s.elf\ninclude $(BLOCKSDS)/sys/default_makefiles/rom_arm9/Makefile\n' $name $core > $name/Makefile
+            make -C $name BLOCKSDS=$B
+          done
           EOF
-          cat > Makefile <<'EOF'
-          NAME := boot
-          include $(BLOCKSDS)/sys/default_makefiles/rom_arm9/Makefile
-          EOF
-          docker run --rm -v "$PWD:/w" -w /w skylyrac/blocksds:slim-latest make BLOCKSDS=/opt/wonderful/thirdparty/blocksds/core
-          gh release create "test-${{ github.run_number }}" boot.nds --repo "${{ github.repository }}"
+          docker run --rm -v "$PWD:/w" -w /w skylyrac/blocksds:slim-latest sh build.sh
+          gh release create "arm7-${{ github.run_number }}" wifi/wifi.nds both/both.nds --repo "${{ github.repository }}"
         env:
           GH_TOKEN: ${{ github.token }}
