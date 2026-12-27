@@ -12,7 +12,7 @@ static struct mad_stream st;
 static struct mad_frame fr;
 static struct mad_synth sy;
 static unsigned char in[INSIZE + MAD_BUFFER_GUARD];
-static FILE *fp;
+static FILE *mp3;
 static int state, pos, eof, rate;
 static unsigned long total;
 
@@ -23,7 +23,7 @@ static int decode(void) {
             size_t keep = st.next_frame ? (size_t)(st.bufend - st.next_frame) : 0;
             if (keep >= INSIZE) keep = 0;
             if (keep) memmove(in, st.next_frame, keep);
-            size_t n = fread(in + keep, 1, INSIZE - keep, fp);
+            size_t n = fread(in + keep, 1, INSIZE - keep, mp3);
             if (n < INSIZE - keep) {
                 eof = 1;
                 memset(in + keep + n, 0, MAD_BUFFER_GUARD);
@@ -67,24 +67,24 @@ void pl_init(void) {
 }
 
 void pl_stop(void) {
-    if (!fp) return;
+    if (!mp3) return;
     mmStreamClose();
     mad_frame_finish(&fr);
     mad_stream_finish(&st);
-    fclose(fp);
-    fp = NULL;
+    fclose(mp3);
+    mp3 = NULL;
     state = 0;
 }
 
 int pl_play(const char *path) {
     pl_stop();
-    fp = fopen(path, "rb");
-    if (!fp) return 0;
+    mp3 = fopen(path, "rb");
+    if (!mp3) return 0;
     unsigned char h[10];
     long skip = 0;
-    if (fread(h, 1, 10, fp) == 10 && !memcmp(h, "ID3", 3))
+    if (fread(h, 1, 10, mp3) == 10 && !memcmp(h, "ID3", 3))
         skip = 10 + ((h[6] << 21) | (h[7] << 14) | (h[8] << 7) | h[9]);
-    fseek(fp, skip, SEEK_SET);
+    fseek(mp3, skip, SEEK_SET);
     mad_stream_init(&st);
     mad_frame_init(&fr);
     mad_synth_init(&sy);
@@ -93,8 +93,8 @@ int pl_play(const char *path) {
     if (!decode()) {
         mad_frame_finish(&fr);
         mad_stream_finish(&st);
-        fclose(fp);
-        fp = NULL;
+        fclose(mp3);
+        mp3 = NULL;
         return 0;
     }
     rate = sy.pcm.samplerate;
@@ -111,6 +111,6 @@ int pl_play(const char *path) {
 }
 
 void pl_pause(void) { if (state == 1) state = 2; else if (state == 2) state = 1; }
-void pl_update(void) { if (fp) mmStreamUpdate(); }
+void pl_update(void) { if (mp3) mmStreamUpdate(); }
 int pl_state(void) { return state; }
 int pl_seconds(void) { return rate ? total / rate : 0; }
