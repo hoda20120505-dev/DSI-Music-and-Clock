@@ -1,0 +1,27 @@
+name: test
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  hello:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          mkdir source
+          cat > source/main.c <<'EOF'
+          #include <nds.h>
+          #include <stdio.h>
+          int main(void) {
+              consoleDemoInit();
+              printf("Hello DSi\n");
+              while (1) swiWaitForVBlank();
+          }
+          EOF
+          cat > Makefile <<'EOF'
+          NAME := boot
+          include $(BLOCKSDS)/sys/default_makefiles/rom_arm9/Makefile
+          EOF
+          docker run --rm -v "$PWD:/w" -w /w skylyrac/blocksds:slim-latest make BLOCKSDS=/opt/wonderful/thirdparty/blocksds/core
+          gh release create "test-${{ github.run_number }}" boot.nds --repo "${{ github.repository }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
