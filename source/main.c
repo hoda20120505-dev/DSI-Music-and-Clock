@@ -1,10 +1,6 @@
 #include <nds.h>
 #include <nds/cothread.h>
-#include <dswifi9.h>
 #include <fat.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/ioctl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,11 +9,6 @@
 #include <strings.h>
 #include "player.h"
 
-#define MAXDEV 6
-typedef struct { char key[96], name[24]; int pct, conn, chg; time_t seen; } Dev;
-static Dev dev[MAXDEV];
-static int ndev;
-static char group[64];
 static PrintConsole top, bot;
 
 static const char *font[10] = {
@@ -39,52 +30,6 @@ static void drawClock(void) {
         }
     printf("\x1b[8;16H%c\x1b[10;16H%c", m->tm_sec % 2 ? ' ' : 'o', m->tm_sec % 2 ? ' ' : 'o');
     printf("\x1b[15;11H%04d/%02d/%02d", m->tm_year + 1900, m->tm_mon + 1, m->tm_mday);
-}
-
-// RTWSB1|group|selfId|id|name|pct|conn|chg|time
-static void handle(char *s) {
-    char *f[9];
-    int n = 0;
-    f[n++] = s;
-    for (; *s && n < 9; s++)
-        if (*s == '|') { *s = 0; f[n++] = s + 1; }
-    if (n < 9 || strcmp(f[0], "RTWSB1")) return;
-    if (group[0] && strcmp(f[1], group)) return;
-    char key[96];
-    snprintf(key, sizeof(key), "%s/%s", f[2], f[3]);
-    int i = 0;
-    while (i < ndev && strcmp(dev[i].key, key)) i++;
-    if (i == MAXDEV) return;
-    if (i == ndev) ndev++;
-    Dev *d = &dev[i];
-    strcpy(d->key, key);
-    int j = 0;
-    for (const unsigned char *p = (unsigned char *)f[4]; *p && j < 23; p++) {
-        if (*p < 0x80) d->name[j++] = *p;
-        else if (*p >= 0xC0) d->name[j++] = '?';
-    }
-    d->name[j] = 0;
-    d->pct = atoi(f[5]);
-    d->conn = f[6][0] == '1';
-    d->chg = f[7][0] == '1';
-    d->seen = time(NULL);
-}
-
-static void drawList(void) {
-    consoleSelect(&bot);
-    printf("\x1b[0;0HBattery  group: %.14s\n\n", group[0] ? group : "(all)");
-    if (!ndev) printf("Waiting...\n");
-    for (int i = 0; i < ndev; i++) {
-        Dev *d = &dev[i];
-        int p = d->pct < 0 ? 0 : d->pct > 100 ? 100 : d->pct;
-        int color = p >= 50 ? 32 : p > 20 ? 33 : 31;
-        printf("%-22.22s%-4s\n", d->name, d->chg ? " CHG" : "");
-        printf("\x1b[%d;1m", color);
-        for (int k = 0; k < 20; k++) putchar(k < p / 5 ? '#' : '-');
-        if (d->pct < 0) printf("  --%%");
-        else printf(" %3d%%", p);
-        printf("\x1b[37;1m%-4s %ds   \n", d->conn ? "" : " off", (int)(time(NULL) - d->seen));
-    }
 }
 
 #define MAXSONG 100
@@ -157,33 +102,21 @@ static void drawCalendar(void) {
     }
 }
 
-// lower part of the top screen: now playing and lowest battery
+// lower part of the top screen: now playing
 static void drawStatus(void) {
     consoleSelect(&top);
     printf("\x1b[18;1H%-6s", pl_state() == 1 ? "PLAY" : pl_state() == 2 ? "PAUSE" : "STOP");
     printf("\x1b[19;1H");
     printName(playing >= 0 ? song[playing] : "");
-    int low = -1;
-    for (int i = 0; i < ndev; i++)
-        if (dev[i].conn && dev[i].pct >= 0 && (low < 0 || dev[i].pct < dev[low].pct)) low = i;
-    if (low >= 0) printf("\x1b[22;1H%-22.22s %3d%%", dev[low].name, dev[low].pct);
-    else printf("\x1b[22;1H%30s", "");
 }
 
-static void drawPage(int sock, int clear) {
+static void drawPage(int clear) {
     consoleSelect(&bot);
     if (clear) printf("\x1b[2J");
     if (page == 0) drawMusic();
-    else if (page == 1) {
-        if (sock >= 0) drawList();
-        else printf("\x1b[0;0HWi-Fi failed");
-    } else drawCalendar();
+    else drawCalendar();
     consoleSelect(&bot);
-    static const char *tab[3] = {" MUSIC  ", "BATTERY ", "CALENDAR"};
-    for (int i = 0; i < 3; i++) {
-        printf("\x1b[23;%dH%c%s", i * 11, i == page ? '[' : ' ', tab[i]);
-        if (i < 2) putchar(i == page ? ']' : ' ');
-    }
+    printf("\x1b[23;2H%s", page == 0 ? "[ MUSIC ]        CALENDAR " : "  MUSIC         [CALENDAR]");
     drawStatus();
 }
 
@@ -199,23 +132,6 @@ int main(void) {
     pl_init();
     if (fatInitDefault()) {
         loadSongs();
-        FILE *fp = fopen("sd:/rtws.txt", "r");
-        if (fp) {
-            if (fgets(group, sizeof(group), fp)) group[strcspn(group, "\r\n")] = 0;
-            fclose(fp);
-        }
-    }
-    printf("Connecting Wi-Fi...\n");
-    int sock = -1;
-    if (Wifi_InitDefault(WFC_CONNECT | WIFI_ATTEMPT_DSI_MODE)) {
-        sock = socket(AF_INET, SOCK_DGRAM, 0);
-        struct sockaddr_in a = {0};
-        a.sin_family = AF_INET;
-        a.sin_port = htons(48731);
-        a.sin_addr.s_addr = INADDR_ANY;
-        int on = 1;
-        if (bind(sock, (struct sockaddr *)&a, sizeof(a)) < 0) sock = -1;
-        else ioctl(sock, FIONBIO, &on);
     }
 
     time_t last = 0;
@@ -230,11 +146,11 @@ int main(void) {
         pl_update();
         if (pl_state() == 3) { play(playing + 1); redraw = 1; }
         int to = page;
-        if (k & KEY_SELECT) to = (page + 1) % 3;
+        if (k & KEY_SELECT) to = !page;
         touchPosition t = {0};
         if (k & KEY_TOUCH) {
             touchRead(&t);
-            if (t.py >= 176) to = t.px / 86;
+            if (t.py >= 176) to = t.px >= 128;
         }
         if (to != page) { page = to; redraw = clear = 1; }
         if (k & (KEY_L | KEY_R)) { play((playing < 0 ? cur : playing) + (k & KEY_R ? 1 : -1)); redraw = 1; }
@@ -249,18 +165,13 @@ int main(void) {
                 if (t.py >= 16 && t.py < 16 + ROWS * 8 && i < nsong) { play(i); redraw = 1; }
             }
         }
-        if (sock >= 0) {
-            char buf[512];
-            int len = recv(sock, buf, sizeof(buf) - 1, 0);
-            if (len > 0) { buf[len] = 0; handle(buf); }
-        }
         time_t now = time(NULL);
         if (now != last) {
             last = now;
             drawClock();
             redraw = 1;
         }
-        if (redraw) drawPage(sock, clear);
+        if (redraw) drawPage(clear);
     }
     pl_stop();
     return 0;
