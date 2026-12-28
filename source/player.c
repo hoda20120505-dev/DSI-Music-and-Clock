@@ -15,6 +15,10 @@ static unsigned char in[INSIZE + MAD_BUFFER_GUARD];
 static FILE *mp3;
 static int state, pos, eof, rate;
 static unsigned long total;
+#define RING 32768 // stereo samples, about 0.7 s
+static s16 ring[RING * 2];
+static unsigned head, tail, drops;
+static int ended;
 
 static int decode(void) {
     for (;;) {
@@ -47,20 +51,41 @@ static s16 clip(mad_fixed_t v) {
     return v > 32767 ? 32767 : v < -32768 ? -32768 : v;
 }
 
+// decode ahead of playback, a few frames at a time
+static void buffer(int frames) {
+    while (!ended && RING - (head - tail) >= 1152) {
+        if (!frames--) return;
+        if (pos >= sy.pcm.length && !decode()) { ended = 1; return; }
+        for (; pos < sy.pcm.length; pos++, head++) {
+            s16 *o = &ring[(head % RING) * 2];
+            o[0] = clip(sy.pcm.samples[0][pos]);
+            o[1] = clip(sy.pcm.samples[sy.pcm.channels > 1][pos]);
+        }
+    }
+}
+
 static mm_word fill(mm_word len, mm_addr dest, mm_stream_formats format) {
     s16 *out = dest;
     for (mm_word i = 0; i < len; i++) {
-        if (state == 1 && pos >= sy.pcm.length && !decode()) state = 3;
-        if (state != 1) { *out++ = 0; *out++ = 0; continue; }
-        *out++ = clip(sy.pcm.samples[0][pos]);
-        *out++ = clip(sy.pcm.samples[sy.pcm.channels > 1][pos]);
-        pos++;
-        total++;
+        if (state == 1 && tail != head) {
+            *out++ = ring[(tail % RING) * 2];
+            *out++ = ring[(tail % RING) * 2 + 1];
+            tail++;
+            total++;
+            continue;
+        }
+        if (state == 1) {
+            if (ended) state = 3;
+            else drops++;
+        }
+        *out++ = 0;
+        *out++ = 0;
     }
     return len;
 }
 
 void pl_init(void) {
+    setCpuClock(true); // 134 MHz on DSi
     mm_ds_system sys = {0};
     sys.fifo_channel = FIFO_MAXMOD;
     mmInit(&sys);
@@ -90,6 +115,8 @@ int pl_play(const char *path) {
     mad_synth_init(&sy);
     eof = 0;
     total = 0;
+    head = tail = drops = 0;
+    ended = 0;
     if (!decode()) {
         mad_frame_finish(&fr);
         mad_stream_finish(&st);
@@ -98,6 +125,7 @@ int pl_play(const char *path) {
         return 0;
     }
     rate = sy.pcm.samplerate;
+    buffer(1000);
     state = 1;
     mm_stream s = {0};
     s.sampling_rate = rate;
@@ -111,6 +139,13 @@ int pl_play(const char *path) {
 }
 
 void pl_pause(void) { if (state == 1) state = 2; else if (state == 2) state = 1; }
-void pl_update(void) { if (mp3) mmStreamUpdate(); }
+void pl_update(void) {
+    if (!mp3) return;
+    mmStreamUpdate();
+    buffer(6);
+    mmStreamUpdate();
+}
+int pl_rate(void) { return rate; }
+int pl_drops(void) { return drops; }
 int pl_state(void) { return state; }
 int pl_seconds(void) { return rate ? total / rate : 0; }

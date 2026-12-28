@@ -121,6 +121,8 @@ static void drawMusic(void) {
     int s = pl_seconds();
     printf("\x1b[0;0H%s %d:%02d   \n\n",
            pl_state() == 1 ? "PLAY " : pl_state() == 2 ? "PAUSE" : "STOP ", s / 60, s % 60);
+    if (playing >= 0) printf("\x1b[1;0H%dHz drop:%d    \n", pl_rate(), pl_drops());
+    printf("\x1b[2;0H");
     if (!nsong) printf("%s\n", songError);
     int first = cur / ROWS * ROWS;
     for (int i = first; i < nsong && i < first + ROWS; i++) {
