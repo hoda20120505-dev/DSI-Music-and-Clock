@@ -11,6 +11,9 @@
 #include "player.h"
 
 static PrintConsole top, bot;
+static int listBg, listDirty = 1;
+static u16 *font; // 12x12 glyphs for U+0000-FFFF
+static u8 strip[256 * 12] __attribute__((aligned(32)));
 
 static const signed char digit[10][40] = {
     {20,0,32,4,38,14,40,32,38,50,32,60,20,64,8,60,2,50,0,32,2,14,8,4,20,0,-1},
@@ -69,7 +72,7 @@ static void drawClock(void) {
 }
 
 #define MAXSONG 100
-#define ROWS 17
+#define ROWS 11
 static char song[MAXSONG][256];
 static const char *musicDir = "";
 static char songError[64] = "SD card error";
@@ -106,14 +109,29 @@ static void play(int i) {
     if (!pl_play(path)) playing = -1;
 }
 
-static void printName(const char *p) {
-    int j = 0;
-    for (; *p && j < 29; p++) {
-        unsigned char c = *p;
-        if (c < 0x80) { putchar(c); j++; }
-        else if (c >= 0xC0) { putchar('?'); j++; }
+// draw one line of UTF-8 text into a 256-color bitmap layer
+static void drawText(int bg, int y, const char *mark, const char *s, int color) {
+    memset(strip, 0, sizeof(strip));
+    int x = 2;
+    for (int part = 0; part < 2; part++) {
+        const unsigned char *p = (const unsigned char *)(part ? s : mark);
+        while (*p) {
+            u32 c = *p++;
+            int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+            if (more) c &= 0x3F >> more;
+            while (more-- && (*p & 0xC0) == 0x80) c = (c << 6) | (*p++ & 0x3F);
+            if (c > 0xFFFF || !font) c = '?';
+            int w = c < 0x100 ? 6 : 12;
+            if (x + w > 256) break;
+            if (font)
+                for (int r = 0; r < 12; r++)
+                    for (int i = 0; i < w; i++)
+                        if (font[c * 12 + r] & (1 << i)) strip[r * 256 + x + i] = color;
+            x += w;
+        }
     }
-    while (j++ < 29) putchar(' ');
+    DC_FlushRange(strip, sizeof(strip));
+    dmaCopy(strip, (u8 *)bgGetGfxPtr(bg) + y * 256, sizeof(strip));
 }
 
 static void drawMusic(void) {
@@ -123,14 +141,19 @@ static void drawMusic(void) {
            pl_state() == 1 ? "PLAY " : pl_state() == 2 ? "PAUSE" : "STOP ", s / 60, s % 60);
     if (playing >= 0) printf("\x1b[1;0H%dHz drop:%d    \n", pl_rate(), pl_drops());
     printf("\x1b[2;0H");
-    if (!nsong) printf("%s\n", songError);
+    if (!nsong || !font) printf("%s\n", songError);
+    static int lastCur = -1, lastPlaying = -2;
+    if (!listDirty && cur == lastCur && playing == lastPlaying) goto footer;
+    listDirty = 0;
+    lastCur = cur;
+    lastPlaying = playing;
     int first = cur / ROWS * ROWS;
-    for (int i = first; i < nsong && i < first + ROWS; i++) {
-        printf("%c%c", i == cur ? '>' : ' ', i == playing ? '*' : ' ');
-        printName(song[i]);
-        putchar('\n');
+    for (int r = 0; r < ROWS; r++) {
+        int i = first + r;
+        char mark[4] = {i == cur ? '>' : ' ', i == playing ? '*' : ' ', ' ', 0};
+        drawText(listBg, 24 + r * 12, i < nsong ? mark : "", i < nsong ? song[i] : "", 1);
     }
-    for (int i = nsong - first; i < ROWS; i++) if (i >= 0) printf("%31s\n", "");
+footer:
     printf("\x1b[21;0HA:play X:pause B:stop L/R:skip");
 }
 
@@ -156,13 +179,20 @@ static void drawCalendar(void) {
 static void drawStatus(void) {
     consoleSelect(&top);
     printf("\x1b[18;1H%-6s", pl_state() == 1 ? "PLAY" : pl_state() == 2 ? "PAUSE" : "STOP");
-    printf("\x1b[19;1H");
-    printName(playing >= 0 ? song[playing] : "");
+    static int shown = -2;
+    if (playing != shown) {
+        shown = playing;
+        drawText(clockBg, 152, "", playing >= 0 ? song[playing] : "", 7);
+    }
 }
 
 static void drawPage(int clear) {
     consoleSelect(&bot);
-    if (clear) printf("\x1b[2J");
+    if (clear) {
+        printf("\x1b[2J");
+        dmaFillHalfWords(0, bgGetGfxPtr(listBg), 256 * 256);
+        listDirty = 1;
+    }
     if (page == 0) drawMusic();
     else drawCalendar();
     consoleSelect(&bot);
@@ -172,21 +202,33 @@ static void drawPage(int clear) {
 
 int main(void) {
     videoSetMode(MODE_5_2D);
-    videoSetModeSub(MODE_0_2D);
+    videoSetModeSub(MODE_5_2D);
     vramSetBankA(VRAM_A_MAIN_BG);
     vramSetBankC(VRAM_C_SUB_BG);
     consoleInit(&top, 0, BgType_Text4bpp, BgSize_T_256x256, 31, 0, true, true);
     consoleInit(&bot, 0, BgType_Text4bpp, BgSize_T_256x256, 31, 0, false, true);
     clockBg = bgInit(3, BgType_Bmp8, BgSize_B8_256x256, 4, 0);
     dmaFillHalfWords(0, bgGetGfxPtr(clockBg), 256 * 256);
+    listBg = bgInitSub(3, BgType_Bmp8, BgSize_B8_256x256, 4, 0);
+    dmaFillHalfWords(0, bgGetGfxPtr(listBg), 256 * 256);
+    BG_PALETTE_SUB[1] = RGB15(31, 31, 31);
     for (int i = 1; i < 8; i++) BG_PALETTE[i] = RGB15(i * 31 / 7, i * 31 / 7, i * 31 / 7);
 
     consoleSelect(&bot);
     pl_init();
     if (fatInitDefault()) {
         loadSongs();
+        FILE *ff = fopen("sd:/jpfont.bin", "rb");
+        if (ff) {
+            font = malloc(65536 * 24);
+            if (font && fread(font, 24, 65536, ff) != 65536) { free(font); font = NULL; }
+            fclose(ff);
+        }
+        if (!font) strcpy(songError, "Copy jpfont.bin to SD");
     }
 
+    disableSleep(); // lid is handled below
+    int lidShut = 0;
     int last = 29;
     consoleSelect(&bot);
     printf("\x1b[2J");
@@ -198,6 +240,19 @@ int main(void) {
         if (k & KEY_START) break;
         pl_update();
         if (pl_state() == 3) { play(playing + 1); redraw = 1; }
+        if (keysHeld() & KEY_LID) {
+            if (pl_state() == 1) {
+                if (!lidShut) powerOff(PM_BACKLIGHT_TOP | PM_BACKLIGHT_BOTTOM);
+                lidShut = 1;
+                continue;
+            }
+            if (lidShut) powerOn(PM_BACKLIGHT_TOP | PM_BACKLIGHT_BOTTOM);
+            lidShut = 0;
+            systemSleep();
+            continue;
+        }
+        if (lidShut) powerOn(PM_BACKLIGHT_TOP | PM_BACKLIGHT_BOTTOM);
+        lidShut = 0;
         int to = page;
         if (k & KEY_SELECT) to = !page;
         touchPosition t = {0};
@@ -214,8 +269,8 @@ int main(void) {
             if (k & KEY_DOWN) { cur = (cur + 1) % nsong; redraw = 1; }
             if (k & KEY_A) { play(cur); redraw = 1; }
             if (k & KEY_TOUCH) {
-                int i = cur / ROWS * ROWS + t.py / 8 - 2;
-                if (t.py >= 16 && t.py < 16 + ROWS * 8 && i < nsong) { play(i); redraw = 1; }
+                int i = cur / ROWS * ROWS + (t.py - 24) / 12;
+                if (t.py >= 24 && t.py < 24 + ROWS * 12 && i < nsong) { play(i); redraw = 1; }
             }
         }
         if (++last >= 30) { // twice a second, even if the RTC stops
