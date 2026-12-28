@@ -171,7 +171,7 @@ static void drawPage(int clear) {
 }
 
 int main(void) {
-    videoSetMode(MODE_0_2D);
+    videoSetMode(MODE_5_2D);
     videoSetModeSub(MODE_0_2D);
     vramSetBankA(VRAM_A_MAIN_BG);
     vramSetBankC(VRAM_C_SUB_BG);
@@ -187,7 +187,7 @@ int main(void) {
         loadSongs();
     }
 
-    time_t last = 0;
+    int last = 29;
     consoleSelect(&bot);
     printf("\x1b[2J");
     while (1) {
@@ -218,9 +218,8 @@ int main(void) {
                 if (t.py >= 16 && t.py < 16 + ROWS * 8 && i < nsong) { play(i); redraw = 1; }
             }
         }
-        time_t now = time(NULL);
-        if (now != last) {
-            last = now;
+        if (++last >= 30) { // twice a second, even if the RTC stops
+            last = 0;
             drawClock();
             redraw = 1;
         }

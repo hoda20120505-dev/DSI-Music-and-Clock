@@ -1,5 +1,4 @@
 #include <nds.h>
-#include <maxmod9.h>
 #include <stdio.h>
 #include <string.h>
 #include "stream.h"
@@ -64,36 +63,50 @@ static void buffer(int frames) {
     }
 }
 
-static mm_word fill(mm_word len, mm_addr dest, mm_stream_formats format) {
-    s16 *out = dest;
-    for (mm_word i = 0; i < len; i++) {
+// two looping hardware channels, refilled from the ARM9 side
+#define N 16384
+#define AHEAD 8192
+static s16 left[N] __attribute__((aligned(32)));
+static s16 right[N] __attribute__((aligned(32)));
+static int chL = -1, chR = -1;
+static unsigned long long ticks;
+static u32 lastTick, written, audioEnd, period;
+
+static void output(void) {
+    u32 t = cpuGetTiming();
+    ticks += (u32)(t - lastTick);
+    lastTick = t;
+    u32 played = ticks / period;
+    if (written < played) written = played;
+    while (written < played + AHEAD) {
+        int i = written % N;
         if (state == 1 && tail != head) {
-            *out++ = ring[(tail % RING) * 2];
-            *out++ = ring[(tail % RING) * 2 + 1];
+            left[i] = ring[(tail % RING) * 2];
+            right[i] = ring[(tail % RING) * 2 + 1];
             tail++;
             total++;
-            continue;
+            audioEnd = written + 1;
+        } else {
+            left[i] = right[i] = 0;
+            if (state == 1 && !ended) drops++;
         }
-        if (state == 1) {
-            if (ended) state = 3;
-            else drops++;
-        }
-        *out++ = 0;
-        *out++ = 0;
+        written++;
     }
-    return len;
+    DC_FlushRange(left, sizeof(left));
+    DC_FlushRange(right, sizeof(right));
+    if (state == 1 && ended && tail == head && played >= audioEnd) state = 3;
 }
 
 void pl_init(void) {
-    setCpuClock(true); // 134 MHz on DSi
-    mm_ds_system sys = {0};
-    sys.fifo_channel = FIFO_MAXMOD;
-    mmInit(&sys);
+    setCpuClock(true);
+    soundEnable();
 }
 
 void pl_stop(void) {
     if (!mp3) return;
-    mmStreamClose();
+    soundKill(chL);
+    soundKill(chR);
+    cpuEndTiming();
     mad_frame_finish(&fr);
     mad_stream_finish(&st);
     fclose(mp3);
@@ -127,23 +140,24 @@ int pl_play(const char *path) {
     rate = sy.pcm.samplerate;
     buffer(1000);
     state = 1;
-    mm_stream s = {0};
-    s.sampling_rate = rate;
-    s.buffer_length = 4096;
-    s.callback = fill;
-    s.format = MM_STREAM_16BIT_STEREO;
-    s.timer = MM_TIMER0;
-    s.manual = true;
-    mmStreamOpen(&s);
+    // same divider as the sound hardware, so there is no drift
+    period = 2 * ((BUS_CLOCK / 2) / rate);
+    ticks = 0;
+    written = audioEnd = 0;
+    lastTick = 0;
+    cpuStartTiming(0);
+    output();
+    chL = soundPlaySample(left, SoundFormat_16Bit, sizeof(left), rate, 127, 0, true, 0);
+    chR = soundPlaySample(right, SoundFormat_16Bit, sizeof(right), rate, 127, 127, true, 0);
     return 1;
 }
 
 void pl_pause(void) { if (state == 1) state = 2; else if (state == 2) state = 1; }
 void pl_update(void) {
     if (!mp3) return;
-    mmStreamUpdate();
+    output();
     buffer(6);
-    mmStreamUpdate();
+    output();
 }
 int pl_rate(void) { return rate; }
 int pl_drops(void) { return drops; }
